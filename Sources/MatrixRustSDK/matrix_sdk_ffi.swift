@@ -954,6 +954,21 @@ public protocol ClientProtocol: AnyObject, Sendable {
      */
     func enableSendQueueUploadProgress(enable: Bool) 
     
+    /**
+     * Olm-encrypt and send a to-device event to one or more (user, device)
+     * targets.
+     *
+     * The plaintext `content_json` is wrapped in an `m.room.encrypted`
+     * envelope per recipient device. One-time-keys are claimed
+     * automatically for any recipient that does not already have an Olm
+     * session.
+     *
+     * Returns the list of recipients that failed to receive the payload.
+     * An empty vec means full success. See [`ToDeviceFailure`] for the
+     * granularity caveats around HTTP-level errors.
+     */
+    func encryptAndSendRawToDevice(recipients: [ToDeviceRecipient], eventType: String, contentJson: String) async throws  -> [ToDeviceFailure]
+    
     func encryption()  -> Encryption
     
     /**
@@ -1326,6 +1341,24 @@ public protocol ClientProtocol: AnyObject, Sendable {
      * Returns a handler to start the SSO login process.
      */
     func startSsoLogin(redirectUrl: String, idpId: String?) async throws  -> SsoHandler
+    
+    /**
+     * Subscribe to incoming to-device events delivered to this client.
+     *
+     * Each matching event invokes [`ToDeviceEventListener::on_event`]
+     * with the event type, the sender's Matrix user id, and the full
+     * event JSON. Olm-wrapped events are auto-decrypted by the SDK's
+     * sync loop before they reach the listener.
+     *
+     * Pass `event_type_filter` to limit delivery to a single event type
+     * (e.g. `"io.element.call.encryption_keys"`); pass `None` to receive
+     * every to-device event.
+     *
+     * Drop the returned [`TaskHandle`] to stop the subscription — the
+     * underlying event handler is removed via [`EventHandlerDropGuard`]
+     * when the forwarder task aborts.
+     */
+    func subscribeToDeviceEvents(eventTypeFilter: String?, listener: ToDeviceEventListener)  -> TaskHandle
     
     /**
      * Subscribe to duplicate key upload errors triggered by requests to
@@ -1883,6 +1916,36 @@ open func enableSendQueueUploadProgress(enable: Bool)  {try! rustCall() {
         FfiConverterBool.lower(enable),$0
     )
 }
+}
+    
+    /**
+     * Olm-encrypt and send a to-device event to one or more (user, device)
+     * targets.
+     *
+     * The plaintext `content_json` is wrapped in an `m.room.encrypted`
+     * envelope per recipient device. One-time-keys are claimed
+     * automatically for any recipient that does not already have an Olm
+     * session.
+     *
+     * Returns the list of recipients that failed to receive the payload.
+     * An empty vec means full success. See [`ToDeviceFailure`] for the
+     * granularity caveats around HTTP-level errors.
+     */
+open func encryptAndSendRawToDevice(recipients: [ToDeviceRecipient], eventType: String, contentJson: String)async throws  -> [ToDeviceFailure]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_client_encrypt_and_send_raw_to_device(
+                    self.uniffiCloneHandle(),
+                    FfiConverterSequenceTypeToDeviceRecipient.lower(recipients),FfiConverterString.lower(eventType),FfiConverterString.lower(contentJson)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_rust_buffer,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_rust_buffer,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeToDeviceFailure.lift,
+            errorHandler: FfiConverterTypeClientError_lift
+        )
 }
     
 open func encryption() -> Encryption  {
@@ -3127,6 +3190,32 @@ open func startSsoLogin(redirectUrl: String, idpId: String?)async throws  -> Sso
 }
     
     /**
+     * Subscribe to incoming to-device events delivered to this client.
+     *
+     * Each matching event invokes [`ToDeviceEventListener::on_event`]
+     * with the event type, the sender's Matrix user id, and the full
+     * event JSON. Olm-wrapped events are auto-decrypted by the SDK's
+     * sync loop before they reach the listener.
+     *
+     * Pass `event_type_filter` to limit delivery to a single event type
+     * (e.g. `"io.element.call.encryption_keys"`); pass `None` to receive
+     * every to-device event.
+     *
+     * Drop the returned [`TaskHandle`] to stop the subscription — the
+     * underlying event handler is removed via [`EventHandlerDropGuard`]
+     * when the forwarder task aborts.
+     */
+open func subscribeToDeviceEvents(eventTypeFilter: String?, listener: ToDeviceEventListener) -> TaskHandle  {
+    return try!  FfiConverterTypeTaskHandle_lift(try! rustCall() {
+    uniffi_matrix_sdk_ffi_fn_method_client_subscribe_to_device_events(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionString.lower(eventTypeFilter),
+        FfiConverterCallbackInterfaceToDeviceEventListener_lower(listener),$0
+    )
+})
+}
+    
+    /**
      * Subscribe to duplicate key upload errors triggered by requests to
      * /keys/upload.
      */
@@ -4075,6 +4164,17 @@ public protocol EncryptionProtocol: AnyObject, Sendable {
     func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?, progressListener: EnableRecoveryProgressListener) async throws  -> String
     
     /**
+     * Export the inbound megolm session keys for this account to an
+     * encrypted file at `path`.
+     *
+     * The exported file is the standard Matrix key-export format
+     * (passphrase-encrypted JSON). When `room_id` is `Some`, only keys
+     * for that room are exported; when `None`, every room's keys are
+     * exported.
+     */
+    func exportRoomKeys(path: String, passphrase: String, roomId: String?) async throws 
+    
+    /**
      * Does the user have other devices that the current device can verify
      * against?
      *
@@ -4358,6 +4458,32 @@ open func enableRecovery(waitForBackupsToUpload: Bool, passphrase: String?, prog
             freeFunc: ffi_matrix_sdk_ffi_rust_future_free_rust_buffer,
             liftFunc: FfiConverterString.lift,
             errorHandler: FfiConverterTypeRecoveryError_lift
+        )
+}
+    
+    /**
+     * Export the inbound megolm session keys for this account to an
+     * encrypted file at `path`.
+     *
+     * The exported file is the standard Matrix key-export format
+     * (passphrase-encrypted JSON). When `room_id` is `Some`, only keys
+     * for that room are exported; when `None`, every room's keys are
+     * exported.
+     */
+open func exportRoomKeys(path: String, passphrase: String, roomId: String?)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_matrix_sdk_ffi_fn_method_encryption_export_room_keys(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(path),FfiConverterString.lower(passphrase),FfiConverterOptionString.lower(roomId)
+                )
+            },
+            pollFunc: ffi_matrix_sdk_ffi_rust_future_poll_void,
+            completeFunc: ffi_matrix_sdk_ffi_rust_future_complete_void,
+            freeFunc: ffi_matrix_sdk_ffi_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeClientError_lift
         )
 }
     
@@ -25368,6 +25494,143 @@ public func FfiConverterTypeTimelineUniqueId_lift(_ buf: RustBuffer) throws -> T
 #endif
 public func FfiConverterTypeTimelineUniqueId_lower(_ value: TimelineUniqueId) -> RustBuffer {
     return FfiConverterTypeTimelineUniqueId.lower(value)
+}
+
+
+/**
+ * A (user, device) target that did not receive a to-device payload.
+ *
+ * A device can fail for two reasons:
+ *
+ * 1. The 1-to-1 Olm session for the device was withheld by the SDK (e.g.
+ * the device is blacklisted, unverified under a strict
+ * `CollectStrategy`, or its one-time-keys could not be claimed).
+ * 2. The HTTP send for the chunk that contained the device errored. The
+ * SDK batches up to 250 devices per `PUT /sendToDevice` request, so a
+ * single 5xx may report every device in the chunk as failed even
+ * though some may have actually been delivered. Callers should retry
+ * on failure rather than assuming the device permanently rejected.
+ */
+public struct ToDeviceFailure: Equatable, Hashable {
+    public var userId: String
+    public var deviceId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(userId: String, deviceId: String) {
+        self.userId = userId
+        self.deviceId = deviceId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ToDeviceFailure: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToDeviceFailure: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToDeviceFailure {
+        return
+            try ToDeviceFailure(
+                userId: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ToDeviceFailure, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.userId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToDeviceFailure_lift(_ buf: RustBuffer) throws -> ToDeviceFailure {
+    return try FfiConverterTypeToDeviceFailure.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToDeviceFailure_lower(_ value: ToDeviceFailure) -> RustBuffer {
+    return FfiConverterTypeToDeviceFailure.lower(value)
+}
+
+
+/**
+ * A single (user, device) recipient for an Olm-encrypted to-device send.
+ */
+public struct ToDeviceRecipient: Equatable, Hashable {
+    /**
+     * Matrix user id of the recipient (e.g. `@alice:server.example.org`).
+     */
+    public var userId: String
+    /**
+     * Opaque device id of the recipient.
+     */
+    public var deviceId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Matrix user id of the recipient (e.g. `@alice:server.example.org`).
+         */userId: String, 
+        /**
+         * Opaque device id of the recipient.
+         */deviceId: String) {
+        self.userId = userId
+        self.deviceId = deviceId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ToDeviceRecipient: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeToDeviceRecipient: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ToDeviceRecipient {
+        return
+            try ToDeviceRecipient(
+                userId: FfiConverterString.read(from: &buf), 
+                deviceId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ToDeviceRecipient, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.userId, into: &buf)
+        FfiConverterString.write(value.deviceId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToDeviceRecipient_lift(_ buf: RustBuffer) throws -> ToDeviceRecipient {
+    return try FfiConverterTypeToDeviceRecipient.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeToDeviceRecipient_lower(_ value: ToDeviceRecipient) -> RustBuffer {
+    return FfiConverterTypeToDeviceRecipient.lower(value)
 }
 
 
@@ -46938,6 +47201,152 @@ public func FfiConverterCallbackInterfaceTimelineListener_lower(_ v: TimelineLis
 
 
 
+/**
+ * Listener for incoming to-device events delivered to this client.
+ *
+ * Incoming Olm-wrapped (`m.room.encrypted`) to-device events are
+ * auto-decrypted by the SDK's sync loop before reaching this listener;
+ * the `raw_json` passed in is therefore the cleartext event payload.
+ *
+ * The listener is invoked on the SDK's tokio runtime; implementations
+ * should not block.
+ */
+public protocol ToDeviceEventListener: AnyObject, Sendable {
+    
+    /**
+     * Called once per matching to-device event.
+     *
+     * * `event_type` — value of the event's `type` field (e.g.
+     * `io.element.call.encryption_keys`).
+     * * `sender` — value of the event's `sender` field (Matrix user id).
+     * * `raw_json` — full event payload as a JSON string.
+     */
+    func onEvent(eventType: String, sender: String, rawJson: String) 
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceToDeviceEventListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceToDeviceEventListener] = [UniffiVTableCallbackInterfaceToDeviceEventListener(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceToDeviceEventListener.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface ToDeviceEventListener: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceToDeviceEventListener.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface ToDeviceEventListener: handle missing in uniffiClone")
+            }
+        },
+        onEvent: { (
+            uniffiHandle: UInt64,
+            eventType: RustBuffer,
+            sender: RustBuffer,
+            rawJson: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceToDeviceEventListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onEvent(
+                     eventType: try FfiConverterString.lift(eventType),
+                     sender: try FfiConverterString.lift(sender),
+                     rawJson: try FfiConverterString.lift(rawJson)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )]
+}
+
+private func uniffiCallbackInitToDeviceEventListener() {
+    uniffi_matrix_sdk_ffi_fn_init_callback_vtable_todeviceeventlistener(UniffiCallbackInterfaceToDeviceEventListener.vtable)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceToDeviceEventListener {
+    fileprivate static let handleMap = UniffiHandleMap<ToDeviceEventListener>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceToDeviceEventListener : FfiConverter {
+    typealias SwiftType = ToDeviceEventListener
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceToDeviceEventListener_lift(_ handle: UInt64) throws -> ToDeviceEventListener {
+    return try FfiConverterCallbackInterfaceToDeviceEventListener.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceToDeviceEventListener_lower(_ v: ToDeviceEventListener) -> UInt64 {
+    return FfiConverterCallbackInterfaceToDeviceEventListener.lower(v)
+}
+
+
+
+
 public protocol TypingNotificationsListener: AnyObject, Sendable {
     
     func call(typingUserIds: [String]) 
@@ -50052,6 +50461,56 @@ fileprivate struct FfiConverterSequenceTypeThreadListItem: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeToDeviceFailure: FfiConverterRustBuffer {
+    typealias SwiftType = [ToDeviceFailure]
+
+    public static func write(_ value: [ToDeviceFailure], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeToDeviceFailure.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ToDeviceFailure] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ToDeviceFailure]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeToDeviceFailure.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeToDeviceRecipient: FfiConverterRustBuffer {
+    typealias SwiftType = [ToDeviceRecipient]
+
+    public static func write(_ value: [ToDeviceRecipient], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeToDeviceRecipient.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ToDeviceRecipient] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ToDeviceRecipient]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeToDeviceRecipient.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeUserPowerLevelUpdate: FfiConverterRustBuffer {
     typealias SwiftType = [UserPowerLevelUpdate]
 
@@ -51470,6 +51929,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_enable_send_queue_upload_progress() != 30956) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_encrypt_and_send_raw_to_device() != 20474) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_encryption() != 13362) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -51668,6 +52130,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_client_start_sso_login() != 11891) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_client_subscribe_to_device_events() != 28094) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_client_subscribe_to_duplicate_key_upload_errors() != 63604) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -51852,6 +52317,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_enable_recovery() != 2033) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_matrix_sdk_ffi_checksum_method_encryption_export_room_keys() != 8015) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_matrix_sdk_ffi_checksum_method_encryption_has_devices_to_verify_against() != 50754) {
@@ -52925,6 +53393,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_matrix_sdk_ffi_checksum_method_syncnotificationlistener_on_notification() != 39259) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_matrix_sdk_ffi_checksum_method_todeviceeventlistener_on_event() != 25577) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_matrix_sdk_ffi_checksum_method_backupstatelistener_on_update() != 43998) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -53095,6 +53566,7 @@ private let initializationResult: InitializationResult = {
     uniffiCallbackInitThreadListEntriesListener()
     uniffiCallbackInitThreadListPaginationStateListener()
     uniffiCallbackInitTimelineListener()
+    uniffiCallbackInitToDeviceEventListener()
     uniffiCallbackInitTypingNotificationsListener()
     uniffiCallbackInitUnableToDecryptDelegate()
     uniffiCallbackInitVerificationStateListener()
